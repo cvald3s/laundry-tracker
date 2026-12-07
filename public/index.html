@@ -1,1 +1,306 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Washer status</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&display=swap" rel="stylesheet">
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f3f6f8;
+    --ink: #14202b;
+    --muted: #55677a;
+    --rule: #cbd5dd;
+    --on: #0a7a5c;
+    --off: #55677a;
+    --unknown: #9a6a00;
+    --action-bg: #1c3d5e;
+    --action-ink: #ffffff;
+    --field-bg: #ffffff;
+    --highlight: #ffe9a8;
+    --error: #b3261e;
+    font-family: "Bricolage Grotesque", system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #10181f;
+      --ink: #e8eef2;
+      --muted: #9aaab9;
+      --rule: #2b3946;
+      --on: #46d6ab;
+      --off: #9aaab9;
+      --unknown: #f0b84a;
+      --action-bg: #8cb8e6;
+      --action-ink: #0d1822;
+      --field-bg: #17222c;
+      --highlight: #3b3312;
+      --error: #ff8a80;
+    }
+  }
 
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-size: 1.0625rem;
+    line-height: 1.5;
+  }
+  main {
+    max-width: 38rem;
+    margin: 0 auto;
+    padding: 2rem 1.25rem 4rem;
+  }
+
+  /* Status */
+  .machine { margin: 0; font-size: 1.125rem; font-weight: 500; color: var(--muted); }
+  .state {
+    margin: 0;
+    font-size: clamp(5.5rem, 28vw, 10.5rem);
+    font-weight: 800;
+    line-height: 0.95;
+    letter-spacing: -0.03em;
+  }
+  .state.on { color: var(--on); }
+  .state.off { color: var(--off); }
+  .state.unknown { color: var(--unknown); }
+  .detail { margin: 0.75rem 0 0; max-width: 32rem; }
+
+  /* Log */
+  h2 { margin: 3rem 0 1rem; font-size: 1.25rem; font-weight: 700; }
+  .log { list-style: none; margin: 0; padding: 0; border-left: 2px solid var(--rule); }
+  .entry { position: relative; padding: 0 0 1.75rem 1.25rem; scroll-margin-top: 1rem; }
+  .entry::before {
+    content: "";
+    position: absolute;
+    left: -7px;
+    top: 0.5rem;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: var(--off);
+    border: 2px solid var(--bg);
+  }
+  .entry.running::before { background: var(--on); }
+  .entry.highlight .body { background: var(--highlight); }
+  .body { padding: 0.25rem 0.5rem; margin: 0 -0.5rem; border-radius: 6px; }
+  .entry h3 { margin: 0; font-size: 1.125rem; font-weight: 700; }
+  .times { margin: 0; color: var(--muted); }
+  .claimed { margin: 0.5rem 0 0; }
+  .claimed .who { font-weight: 700; }
+  .claimed .note { margin: 0.25rem 0 0; }
+
+  /* Claim form */
+  form { margin: 0.75rem 0 0; display: grid; gap: 0.5rem; max-width: 26rem; }
+  label { font-size: 0.9375rem; font-weight: 500; }
+  input[type="text"] {
+    width: 100%;
+    min-height: 2.75rem;
+    padding: 0.5rem 0.75rem;
+    font: inherit;
+    font-size: 1rem;
+    color: var(--ink);
+    background: var(--field-bg);
+    border: 1.5px solid var(--rule);
+    border-radius: 6px;
+  }
+  button {
+    justify-self: start;
+    min-height: 2.75rem;
+    padding: 0.5rem 1.25rem;
+    font: inherit;
+    font-weight: 700;
+    color: var(--action-ink);
+    background: var(--action-bg);
+    border: 0;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  button:disabled { opacity: 0.6; cursor: default; }
+  :focus-visible { outline: 3px solid var(--on); outline-offset: 2px; }
+  .error { margin: 0; min-height: 1.25rem; font-size: 0.9375rem; color: var(--error); }
+  .empty { margin: 0; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <p class="machine">Washer</p>
+    <h1 class="state" id="state">&hellip;</h1>
+    <p class="detail" id="detail" aria-live="polite">Checking the washer.</p>
+  </header>
+
+  <section aria-labelledby="log-heading">
+    <h2 id="log-heading">Log</h2>
+    <ol class="log" id="log"></ol>
+    <p class="empty" id="empty" hidden>No loads yet. The first one shows up here when the washer starts.</p>
+  </section>
+</main>
+
+<script>
+(function () {
+  var STALE_MS = 15 * 60 * 1000;   // sensor sends a check-in every 5 minutes
+  var POLL_MS = 15 * 1000;
+  var lastLogSignature = '';
+  var focusedLoad = new URLSearchParams(location.search).get('load');
+  var scrolledToLoad = false;
+
+  function $(id) { return document.getElementById(id); }
+  function pad(n) { return String(n).padStart(4, '0'); }
+
+  function clock(ms) {
+    var d = new Date(ms);
+    var time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    if (d.toDateString() === new Date().toDateString()) return time;
+    return d.toLocaleDateString([], { weekday: 'short' }) + ' ' + time;
+  }
+  function duration(ms) {
+    var m = Math.max(1, Math.round(ms / 60000));
+    if (m < 60) return m + ' min';
+    return Math.floor(m / 60) + ' h ' + (m % 60) + ' min';
+  }
+  function el(tag, props) {
+    var node = document.createElement(tag);
+    Object.keys(props || {}).forEach(function (k) {
+      if (k === 'text') node.textContent = props[k];
+      else node.setAttribute(k, props[k]);
+    });
+    for (var i = 2; i < arguments.length; i++) if (arguments[i]) node.appendChild(arguments[i]);
+    return node;
+  }
+  function savedName() { try { return localStorage.getItem('laundryName') || ''; } catch (e) { return ''; } }
+  function saveName(v) { try { localStorage.setItem('laundryName', v); } catch (e) {} }
+
+  function renderStatus(data) {
+    var now = Date.now();
+    var loads = data.loads || [];
+    var last = loads[loads.length - 1];
+    var cls, word, line;
+
+    if (!data.lastSeen) {
+      cls = 'unknown'; word = 'Unknown';
+      line = 'Waiting to hear from the sensor.';
+    } else if (now - data.lastSeen > STALE_MS) {
+      cls = 'unknown'; word = 'Unknown';
+      line = 'The sensor last checked in at ' + clock(data.lastSeen) + ', so this may be out of date.';
+    } else if (data.running) {
+      cls = 'on'; word = 'On';
+      line = 'Running for ' + duration(now - data.runningSince) + ', since ' + clock(data.runningSince) + '.';
+    } else {
+      cls = 'off'; word = 'Off';
+      if (last && last.finishedAt) {
+        line = 'Load #' + pad(last.id) + ' finished at ' + clock(last.finishedAt) +
+          (last.claim ? ' and was claimed by ' + last.claim.name + '.' : ' and is still unclaimed.');
+      } else {
+        line = 'Nothing is running.';
+      }
+    }
+    var state = $('state');
+    state.className = 'state ' + cls;
+    state.textContent = word;
+    $('detail').textContent = line;
+  }
+
+  function claimForm(load) {
+    var nameId = 'name-' + load.id, noteId = 'note-' + load.id;
+    var name = el('input', { type: 'text', id: nameId, maxlength: '40', autocomplete: 'given-name', required: '' });
+    name.value = savedName();
+    var note = el('input', { type: 'text', id: noteId, maxlength: '200', placeholder: 'Optional' });
+    var error = el('p', { class: 'error', role: 'alert' });
+    var button = el('button', { type: 'submit', text: 'Claim load #' + pad(load.id) });
+    var form = el('form', {},
+      el('label', { for: nameId, text: 'Your name' }), name,
+      el('label', { for: noteId, text: 'Note for the house' }), note,
+      button, error);
+
+    form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var who = name.value.trim();
+      if (!who) { error.textContent = 'Add your name to claim this load.'; name.focus(); return; }
+      button.disabled = true;
+      error.textContent = '';
+      fetch('/api/claim', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ loadId: load.id, name: who, note: note.value.trim() })
+      }).then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (j) { return { ok: r.ok, body: j }; });
+      }).then(function (res) {
+        if (!res.ok) {
+          error.textContent = res.body.error || 'Could not save that. Try again.';
+          button.disabled = false;
+          return;
+        }
+        saveName(who);
+        lastLogSignature = '';
+        refresh();
+      }).catch(function () {
+        error.textContent = 'No connection. Try again.';
+        button.disabled = false;
+      });
+    });
+    return form;
+  }
+
+  function renderLog(data) {
+    var loads = (data.loads || []).slice().reverse();
+    var signature = JSON.stringify(loads);
+    if (signature === lastLogSignature) return;
+
+    // Don't rebuild the list while someone is typing in a claim form.
+    var active = document.activeElement;
+    if (active && active.closest && active.closest('form')) return;
+    lastLogSignature = signature;
+
+    var list = $('log');
+    list.textContent = '';
+    $('empty').hidden = loads.length > 0;
+
+    loads.forEach(function (load) {
+      var running = !load.finishedAt;
+      var times = 'Started ' + clock(load.startedAt) +
+        (running ? ', still running' : ', finished ' + clock(load.finishedAt) +
+          ' (' + duration(load.finishedAt - load.startedAt) + ')');
+
+      var body = el('div', { class: 'body' },
+        el('h3', { text: 'Load #' + pad(load.id) }),
+        el('p', { class: 'times', text: times }));
+
+      if (load.claim) {
+        var claimed = el('p', { class: 'claimed' },
+          el('span', { class: 'who', text: 'Claimed by ' + load.claim.name }));
+        body.appendChild(claimed);
+        if (load.claim.note) body.appendChild(el('p', { class: 'note', text: '\u201C' + load.claim.note + '\u201D' }));
+      } else {
+        body.appendChild(claimForm(load));
+      }
+
+      var item = el('li', { class: 'entry' + (running ? ' running' : '') + (String(load.id) === focusedLoad ? ' highlight' : ''), id: 'load-' + load.id }, body);
+      list.appendChild(item);
+    });
+
+    if (focusedLoad && !scrolledToLoad) {
+      var target = $('load-' + focusedLoad);
+      if (target) { scrolledToLoad = true; target.scrollIntoView(); }
+    }
+  }
+
+  function refresh() {
+    return fetch('/api/status', { cache: 'no-store' })
+      .then(function (r) { if (!r.ok) throw new Error('bad response'); return r.json(); })
+      .then(function (data) { renderStatus(data); renderLog(data); })
+      .catch(function () {
+        $('detail').textContent = 'Could not reach the server. Trying again shortly.';
+      });
+  }
+
+  refresh();
+  setInterval(refresh, POLL_MS);
+})();
+</script>
+</body>
+</html>
