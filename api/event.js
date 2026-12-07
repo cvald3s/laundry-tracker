@@ -38,11 +38,11 @@ module.exports = async (req, res) => {
       state.runningSince = ts;
       await saveState(state);
 
-      await postGroupMe(
+      const posted = await postGroupMe(
         `Washer load #${pad(load.id)} began at ${formatTime(ts)}. ` +
           `Claim the load as yours here: ${siteOrigin(req)}/?load=${load.id}`
       );
-      return res.status(200).json({ ok: true, load: load.id });
+      return res.status(200).json({ ok: true, load: load.id, groupme: posted });
     }
 
     if (body.type === 'finished') {
@@ -52,13 +52,14 @@ module.exports = async (req, res) => {
       if (open) open.finishedAt = ts;
       await saveState(state);
 
+      let posted = null;
       if (open && process.env.ANNOUNCE_FINISH !== 'false') {
         const mins = Math.max(1, Math.round((ts - open.startedAt) / 60000));
-        await postGroupMe(
+        posted = await postGroupMe(
           `Washer load #${pad(open.id)} finished at ${formatTime(ts)} (ran about ${mins} min).`
         );
       }
-      return res.status(200).json({ ok: true });
+      return res.status(200).json({ ok: true, groupme: posted });
     }
 
     // Anything else (including "ping") just records that the sensor is alive.
