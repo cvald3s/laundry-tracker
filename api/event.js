@@ -27,8 +27,15 @@ module.exports = async (req, res) => {
     state.lastSeen = now;
 
     if (body.type === 'started') {
-      // If a previous load never reported finishing, close it out.
       const open = state.loads.find((l) => !l.finishedAt);
+
+      // The board retries if a request seemed to fail. Don't log the same start twice.
+      if (open && Math.abs(open.startedAt - ts) < 2 * 60 * 1000) {
+        await saveState(state);
+        return res.status(200).json({ ok: true, load: open.id, duplicate: true });
+      }
+
+      // If a previous load never reported finishing, close it out.
       if (open) open.finishedAt = ts;
 
       const load = { id: state.nextLoad, startedAt: ts, finishedAt: null, claim: null };
